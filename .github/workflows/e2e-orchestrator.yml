@@ -1,0 +1,164 @@
+name: E2E Orchestrator (Cross-Repo POC)
+run-name: "E2E Orchestrator -> ${{ inputs.target_env }} (suite=${{ inputs.test_suite }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Target Environment"
+        type: choice
+        required: true
+        default: "e2e"
+        options:
+          - e2e
+          - pd2
+          - pd4
+      auth0_branch:
+        description: "poc-e2e-auth0-test branch/tag (or 'skip')"
+        type: string
+        required: true
+        default: "main"
+      api_branch:
+        description: "poc-e2e-api-test branch/tag (or 'skip')"
+        type: string
+        required: true
+        default: "main"
+      mock_data_branch:
+        description: "poc-e2e-mock-data-test branch/tag (or 'skip')"
+        type: string
+        required: true
+        default: "main"
+      test_suite:
+        description: "E2E Test Suite"
+        type: choice
+        required: true
+        default: "smoke"
+        options:
+          - smoke
+          - full
+
+# Lock target environment so concurrent runs queue cleanly instead of colliding
+concurrency:
+  group: e2e-orchestrator-${{ inputs.target_env }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: 1. Prepare & Lock (${{ inputs.target_env }})
+    runs-on: ubuntu-latest
+    outputs:
+      correlation_id: ${{ steps.meta.outputs.correlation_id }}
+    steps:
+      - name: Verify CROSS_REPO_TOKEN secret
+        env:
+          TOKEN_CHECK: ${{ secrets.CROSS_REPO_TOKEN }}
+        run: |
+          if [[ -z "${TOKEN_CHECK}" ]]; then
+            echo "❌ Missing secret: CROSS_REPO_TOKEN"
+            echo "Please add a Fine-Grained PAT in Settings -> Secrets and variables -> Actions -> CROSS_REPO_TOKEN"
+            echo "Required permissions on target repos: Actions (Read & Write), Contents (Read-only)"
+            exit 1
+          fi
+          echo "✅ CROSS_REPO_TOKEN is configured."
+
+      - name: Generate correlation ID
+        id: meta
+        run: |
+          CORR_ID="runner-${{ github.run_id }}-${{ github.run_attempt }}"
+          echo "correlation_id=${CORR_ID}" >> "$GITHUB_OUTPUT"
+          echo "🔒 Locked env [${{ inputs.target_env }}] with correlation_id=${CORR_ID}"
+
+  deploy-auth0:
+    name: 2a. Deploy Auth0 (${{ inputs.auth0_branch }})
+    needs: prepare
+    if: ${{ inputs.auth0_branch != 'skip' }}
+    runs-on: ubuntu-latest
+    outputs:
+      run_url: ${{ steps.dispatch.outputs.run_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dispatch & Wait poc-e2e-auth0-test
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          TARGET_REPO: poc-e2e-auth0-test
+          TARGET_BRANCH: ${{ inputs.auth0_branch }}
+          TARGET_ENV: ${{ inputs.target_env }}
+          CORRELATION_ID: ${{ needs.prepare.outputs.correlation_id }}
+        run: bash ./scripts/dispatch-and-wait.sh
+
+  deploy-api:
+    name: 2b. Deploy API (${{ inputs.api_branch }})
+    needs: prepare
+    if: ${{ inputs.api_branch != 'skip' }}
+    runs-on: ubuntu-latest
+    outputs:
+      run_url: ${{ steps.dispatch.outputs.run_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dispatch & Wait poc-e2e-api-test
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          TARGET_REPO: poc-e2e-api-test
+          TARGET_BRANCH: ${{ inputs.api_branch }}
+          TARGET_ENV: ${{ inputs.target_env }}
+          CORRELATION_ID: ${{ needs.prepare.outputs.correlation_id }}
+        run: bash ./scripts/dispatch-and-wait.sh
+
+  deploy-mock-data:
+    name: 2c. Deploy Mock Data (${{ inputs.mock_data_branch }})
+    needs: prepare
+    if: ${{ inputs.mock_data_branch != 'skip' }}
+    runs-on: ubuntu-latest
+    outputs:
+      run_url: ${{ steps.dispatch.outputs.run_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dispatch & Wait poc-e2e-mock-data-test
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          TARGET_REPO: poc-e2e-mock-data-test
+          TARGET_BRANCH: ${{ inputs.mock_data_branch }}
+          TARGET_ENV: ${{ inputs.target_env }}
+          CORRELATION_ID: ${{ needs.prepare.outputs.correlation_id }}
+        run: bash ./scripts/dispatch-and-wait.sh
+
+  run-e2e:
+    name: 3. Seed & Run E2E (${{ inputs.test_suite }})
+    needs: [prepare, deploy-auth0, deploy-api, deploy-mock-data]
+    # Run even when some deploy jobs were 'skip'ped, but stop if ANY deploy failed or was cancelled
+    if: ${{ always() && needs.prepare.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Simulate Seed Data -> Playwright E2E -> Cleanup
+        run: |
+          echo "=========================================="
+          echo "🌱 [1/3] Reset & Seed Mock Data + Auth0 Test User (env=${{ inputs.target_env }})"
+          sleep 2
+          echo "🎭 [2/3] Running Playwright E2E suite [${{ inputs.test_suite }}]..."
+          sleep 3
+          echo "🧹 [3/3] Cleanup Test Users & Unlock env [${{ inputs.target_env }}]"
+          echo "✅ ALL E2E TESTS PASSED!"
+          echo "=========================================="
+
+      - name: Publish Central Orchestrator Summary
+        run: |
+          {
+            echo "## 🎯 OnePass E2E Orchestrator Summary (POC)"
+            echo "- **Target Env:** \`${{ inputs.target_env }}\`"
+            echo "- **Test Suite:** \`${{ inputs.test_suite }}\`"
+            echo "- **Correlation ID:** \`${{ needs.prepare.outputs.correlation_id }}\`"
+            echo ""
+            echo "| Repository | Branch | Result | Workflow Run |"
+            echo "|---|---|---|---|"
+            echo "| \`poc-e2e-auth0-test\` | \`${{ inputs.auth0_branch }}\` | \`${{ needs.deploy-auth0.result }}\` | ${{ needs.deploy-auth0.outputs.run_url || '-' }} |"
+            echo "| \`poc-e2e-api-test\` | \`${{ inputs.api_branch }}\` | \`${{ needs.deploy-api.result }}\` | ${{ needs.deploy-api.outputs.run_url || '-' }} |"
+            echo "| \`poc-e2e-mock-data-test\` | \`${{ inputs.mock_data_branch }}\` | \`${{ needs.deploy-mock-data.result }}\` | ${{ needs.deploy-mock-data.outputs.run_url || '-' }} |"
+            echo ""
+            echo "✅ **Playwright E2E (${{ inputs.test_suite }}):** Passed"
+          } >> "$GITHUB_STEP_SUMMARY"
