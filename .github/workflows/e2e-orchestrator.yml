@@ -11,20 +11,18 @@ on:
         default: "e2e"
         options:
           - e2e
-          - pd2
-          - pd4
       auth0_branch:
-        description: "poc-e2e-auth0-test branch/tag (or 'skip')"
+        description: "poc-e2e-auth0-test branch/tag"
         type: string
         required: true
         default: "main"
       api_branch:
-        description: "poc-e2e-api-test branch/tag (or 'skip')"
+        description: "poc-e2e-api-test branch/tag"
         type: string
         required: true
         default: "main"
       mock_data_branch:
-        description: "poc-e2e-mock-data-test branch/tag (or 'skip')"
+        description: "poc-e2e-mock-data-test branch/tag"
         type: string
         required: true
         default: "main"
